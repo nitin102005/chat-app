@@ -1,4 +1,4 @@
-import cloudinary from "../lib/cloudinary.js";
+import { persistChatImage } from "../lib/persistChatImage.js";
 import { getReceiverSocketId, io } from "../lib/socket.js";
 import Message from "../models/message.js";
 import User from "../models/user.model.js";
@@ -29,14 +29,17 @@ export const getMessagesByUserId = async (req, res) => {
 
     res.status(200).json(messages);
   } catch (error) {
-    console.log("Error in getMessages controller: ", error.message);
-    res.status(500).json({ error: "Internal server error" });
+    console.log("FULL ERROR:", error);
+    res.status(500).json({ message: error?.message || "Internal Server Error" });
   }
 };
 
 export const sendMessage = async (req, res) => {
   try {
-    const { text, image } = req.body;
+    const rawText = req.body?.text;
+    const rawImage = req.body?.image;
+    const text = typeof rawText === "string" ? rawText.trim() : "";
+    const image = typeof rawImage === "string" ? rawImage.trim() : "";
     const { id: receiverId } = req.params;
     const senderId = req.user._id;
 
@@ -52,10 +55,28 @@ export const sendMessage = async (req, res) => {
     }
 
     let imageUrl;
+
     if (image) {
-      // upload base64 image to cloudinary
-      const uploadResponse = await cloudinary.uploader.upload(image);
-      imageUrl = uploadResponse.secure_url;
+      const isDataUriImage = /^data:image\/[a-zA-Z0-9.+-]+;base64,/.test(image);
+      if (!isDataUriImage) {
+        return res.status(400).json({ message: "Invalid image format." });
+      }
+
+      const base64Payload = image.split(",")[1] || "";
+      const approxBytes = Math.ceil((base64Payload.length * 3) / 4);
+      const maxImageBytes = 8 * 1024 * 1024; // 8MB pre-upload limit
+      if (approxBytes > maxImageBytes) {
+        return res.status(413).json({ message: "Image is too large. Please upload one under 8MB." });
+      }
+
+      try {
+        imageUrl = await persistChatImage(image, req);
+      } catch (err) {
+        const statusCode = err?.statusCode || 500;
+        return res.status(statusCode).json({
+          message: err?.message || "Image upload failed. Please try a smaller image.",
+        });
+      }
     }
 
     const newMessage = new Message({
@@ -74,8 +95,8 @@ export const sendMessage = async (req, res) => {
 
     res.status(201).json(newMessage);
   } catch (error) {
-    console.log("Error in sendMessage controller: ", error.message);
-    res.status(500).json({ error: "Internal server error" });
+    console.log("Error in sendMessage controller: ", error);
+    res.status(500).json({ message: error?.message || "Internal server error" });
   }
 };
 
